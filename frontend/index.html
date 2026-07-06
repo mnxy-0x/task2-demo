@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Tasks</title>
+  <style>
+    body { font-family: sans-serif; max-width: 600px; margin: 40px auto; }
+    li { margin-bottom: 8px; }
+    .status { font-size: 0.85em; color: #666; }
+  </style>
+</head>
+<body>
+  <h1>Tasks</h1>
+  <ul id="task-list">Loading...</ul>
+
+  <script>
+    // TEMPORARY: hardcoded host:port pointing straight at the backend
+    // container's published port. This ONLY works because we exposed
+    // 8080 on the host in this lesson for direct testing.
+    //
+    // This is exactly the pain the reverse proxy (Lesson 4) removes:
+    // hardcoding a specific backend address breaks the moment there's
+    // more than one backend replica (HA, Lesson 7), or the app is
+    // deployed somewhere the port/hostname differs. Next lesson this
+    // line changes to a relative path: fetch('/api/tasks')
+    const API_URL = 'http://localhost:8080/tasks';
+
+    fetch(API_URL)
+      .then(res => res.json())
+      .then(tasks => {
+        const list = document.getElementById('task-list');
+        list.innerHTML = '';
+        tasks.forEach(t => {
+          const li = document.createElement('li');
+          li.innerHTML = `<strong>${t.title}</strong> — ${t.description}
+            <div class="status">status: ${t.status}</div>`;
+          list.appendChild(li);
+        });
+      })
+      .catch(err => {
+        document.getElementById('task-list').textContent =
+          'Failed to load tasks: ' + err;
+      });
+  </script>
+</body>
+</html>

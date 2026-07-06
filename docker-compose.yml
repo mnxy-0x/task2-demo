@@ -8,18 +8,25 @@ services:
       - frontend-net
       - backend-net
 
-  # PLACEHOLDER — real static site + Dockerfile comes later, it's just to test Proxy <-> front-end network
   frontend:
-    image: nginx:alpine
+    build: ./frontend
     container_name: frontend
+    ports:
+      - "8081:80"       # TEMPORARY — removed in Layer 3
     networks:
       - frontend-net
 
-  # PLACEHOLDER — real Go API + Dockerfile comes later, to test(back-end <-> DB && Proxy <-> back-end)
   backend:
-    image: alpine:3.20
+    build: ./backend
     container_name: backend
-    command: sleep infinity   # keeps the container alive with nothing to do yet
+    ports:
+      - "8080:8080"     # TEMPORARY — removed in Layer 3
+    environment:
+      DB_HOST: database
+      DB_PORT: "5432"
+      DB_USER: appuser
+      DB_PASSWORD: apppass
+      DB_NAME: appdb
     networks:
       - backend-net
       - db-net
