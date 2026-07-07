@@ -14,22 +14,19 @@
   <ul id="task-list">Loading...</ul>
 
   <script>
-    // TEMPORARY: hardcoded host:port pointing straight at the backend
-    // container's published port. This ONLY works because we exposed
-    // 8080 on the host in this lesson for direct testing.
-    //
-    // This is exactly the pain the reverse proxy (Lesson 4) removes:
-    // hardcoding a specific backend address breaks the moment there's
-    // more than one backend replica (HA, Lesson 7), or the app is
-    // deployed somewhere the port/hostname differs. Next lesson this
-    // line changes to a relative path: fetch('/api/tasks')
-    const API_URL = 'http://localhost:8080/tasks';
+    // Relative path — the browser resolves this against whatever origin
+    // served this page. Since the proxy now serves BOTH the front-end
+    // and /api/*, this request never crosses an origin boundary. No
+    // CORS involved at all — the Lesson 3 fix in the backend is now
+    // dead code for browser traffic (still harmless, still useful for
+    // direct API tools).
+    const API_URL = '/api/tasks';
 
     fetch(API_URL)
       .then(res => res.json())
       .then(tasks => {
         const list = document.getElementById('task-list');
-        list.innerHTML = '';
+        list.innerHTML = ''; // clear "Loading..."
         tasks.forEach(t => {
           const li = document.createElement('li');
           li.innerHTML = `<strong>${t.title}</strong> — ${t.description}

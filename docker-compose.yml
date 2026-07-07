@@ -1,28 +1,96 @@
 services:
 
-  # PLACEHOLDER — real Nginx proxy config comes in Layer 3, to test the network mesh
+  # REAL now — single public entrypoint. Port 80 is the ONLY port
+  # published to the host anywhere in this whole stack now.
+  #
+  # restart: always — this is the ONE container users hit directly. If
+  # anything stops it (crash, OOM, even an accidental manual stop after
+  # a host reboot), it must come back. Contrast with unless-stopped below.
+  #
+  # Resources: proxying is I/O-bound, not CPU/RAM-heavy — kept low
+  # deliberately so a traffic spike here can't starve the app containers
+  # sharing the host.
   proxy:
     image: nginx:alpine
     container_name: proxy
+    restart: always   # the single entrypoint — must always come back
+    healthcheck:
+      # Off-the-shelf image — we don't own this Dockerfile, so the
+      # healthcheck is defined here instead. Hits OUR /healthz location
+      # (added in nginx.conf above), not "/", so a frontend outage
+      # doesn't falsely mark the proxy itself unhealthy.
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"     # I/O-bound, not compute-heavy
+          memory: 64M
+    depends_on:
+      # "service_healthy" (not just "service_started") — the proxy waits
+      # until frontend/backend have PASSED their own healthchecks before
+      # Compose considers this dependency satisfied. This only affects
+      # startup ordering, not ongoing runtime behavior — more on that
+      # distinction in the crash tests below.
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    ports:
+      - "80:80"
+    volumes:
+      - ./proxy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     networks:
       - frontend-net
       - backend-net
 
+  # Still only on frontend-net. No ports published here anymore — the
+  # proxy is the only way in from outside Docker's network namespace.
+  #
+  # restart: unless-stopped — nearly stateless (just serves static
+  # files), so it's cheap and safe to restart indefinitely on failure.
+  # Unlike "always", it won't fight you if you deliberately stop it
+  # during maintenance.
+  #
+  # Healthcheck is defined in frontend/Dockerfile (Lesson 5 edit) — we
+  # own that image, so it travels with it.
   frontend:
     build: ./frontend
     container_name: frontend
-    ports:
-      - "8081:80"       # TEMPORARY — removed in Layer 3
+    restart: unless-stopped     # cheap, stateless — safe to restart indefinitely
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
     networks:
       - frontend-net
 
+  # Still on backend-net + db-net. No ports published here anymore —
+  # only the proxy (via backend-net) can reach this service now.
+  #
+  # restart: on-failure:5 — stateless and replaceable, BUT capped. If a
+  # real bug makes it crash-loop forever, "always"/"unless-stopped"
+  # would spin forever burning CPU and flooding logs; capping at 5
+  # surfaces the problem (container stays "Exited") instead of hiding
+  # it behind an infinite restart loop.
   backend:
     build: ./backend
     container_name: backend
-    ports:
-      - "8080:8080"     # TEMPORARY — removed in Layer 3
+    restart: on-failure:5     # capped — a real bug shouldn't crash-loop forever
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+    depends_on:
+      database:
+        condition: service_healthy
     environment:
-      DB_HOST: database
+      DB_HOST: database   # resolves via Docker DNS — same trick as db-net in Layer 0
       DB_PORT: "5432"
       DB_USER: appuser
       DB_PASSWORD: apppass
@@ -32,38 +100,67 @@ services:
       - db-net
 
   # REAL image already — Postgres will be our actual DB from Layer 1 onward.
-  # Sits ONLY on db-net. Nothing except backend can reach it — not even the proxy or frontend.
+  # Sits ONLY on db-net. Nothing except backend can reach it — not even
+  # the proxy or frontend.
+  #
+  # restart: unless-stopped — the most critical, stateful service. It
+  # should survive crashes and host reboots, but "unless-stopped" (not
+  # "always") means if YOU deliberately stop it for maintenance, Docker
+  # won't fight you and restart it underneath you mid-backup.
+  #
+  # Resources: DB does real query work under load, so it gets the
+  # largest share on this host — starving it risks slow queries or,
+  # worse, an OOM kill mid-write.
   database:
     image: postgres:16-alpine
     container_name: database
+    restart: unless-stopped     # critical + stateful, but won't fight manual maintenance stops
+    healthcheck:
+      # pg_isready ships with the postgres image — checks Postgres is
+      # actually accepting connections, not just that the process exists.
+      test: ["CMD-SHELL", "pg_isready -U appuser -d appdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s   # Postgres + first-boot seeding needs more runway than the app containers
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"     # real query work happens here — largest share on the host
+          memory: 512M
     environment:
       POSTGRES_USER: appuser
       POSTGRES_PASSWORD: apppass   # placeholder — will move to a secret/.env in a later lesson
       POSTGRES_DB: appdb
     volumes:
+      # Named volume — Docker manages this storage outside the container's
+      # writable layer, so it survives `docker compose down`, container
+      # recreation, and image upgrades. This satisfies "store DB on volume."
       - db-data:/var/lib/postgresql/data
-      # Named volume — Docker manages this storage outside the container's writable layer
-      # so it survives with (`docker compose down`, container recreation, image upgrades)
-
+      # Bind mount, read-only — Postgres auto-executes every .sql/.sh file
+      # in this directory, in filename order, but ONLY on first boot with
+      # an empty data directory. That's why 01-init.sql is prefixed — if
+      # we add more seed files later, numbering controls run order.
       - ./db/init:/docker-entrypoint-initdb.d:ro
-      # Bind mount, read-only — Postgres auto-executes every (.sql/.sh) file in this directory in filename order, 
-      # but ONLY on first boot with an empty data directory. That's why (01-init.sql) is prefixed — 
-      # if we add more seed files later, numbering controls run order.
-
     networks:
       - db-net
 
 volumes:
+  # Declared once at top level; referenced above by name. Docker creates
+  # and manages the actual storage location on the host.
   db-data:
-  # Declared once at top level; referenced above by name. Docker creates and manages the actual storage location on the host.
 
-
-networks:             # No shared network = no route between containers
+networks:
+  # Each network below corresponds 1:1 to an arrow in the architecture
+  # diagram. No shared network = no route between containers, enforced
+  # by Docker's own network namespacing (not just "convention").
   frontend-net:
     driver: bridge
   backend-net:
     driver: bridge
   db-net:
     driver: bridge
-  monitoring-net:     # monitoring-net is declared now so the shape of the final file is visible, but nothing joins it until Layer 6.
+  # monitoring-net is declared now so the shape of the final file is visible,
+  # but nothing joins it until Layer 6.
+  monitoring-net:
     driver: bridge
