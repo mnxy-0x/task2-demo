@@ -80,7 +80,7 @@ services:
   backend:
     build: ./backend
     container_name: backend
-    restart: on-failure:5     # capped — a real bug shouldn't crash-loop forever
+    restart: on-failure:5     # restart_manager restarts with non-zero exit_code
     deploy:
       resources:
         limits:

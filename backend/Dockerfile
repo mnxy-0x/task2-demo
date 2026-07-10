@@ -18,6 +18,8 @@ FROM alpine:3.20
 RUN apk add --no-cache ca-certificates wget
 COPY --from=builder /server /server
 
+# this HEALTHCHECK output will be received by (docker-daemon), which show either it's:
+# (healthy || unhealthy) in STATUS of (docker ps)
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
   CMD wget --no-verbose --tries=1 --spider http://localhost:8080/healthz || exit 1
 
