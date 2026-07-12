@@ -11,10 +11,15 @@ services:
   # deliberately so a traffic spike here can't starve the app containers
   # sharing the host.
   proxy:
-    logging:          # nginx by default redirect logs to (stdout, stderr), so (docker logs) can reach them
-      driver: journald
+    logging:        # temp - for testing on windows that not having (journal) on core OS
+      driver: json-file
       options:
-        tag: "proxy"
+        max-size: "5m"
+        max-file: "2"
+    #logging:          # nginx by default redirect logs to (stdout, stderr), so (docker logs) can reach them
+    #  driver: journald
+    #  options:
+    #    tag: "proxy"
     image: nginx:alpine
     container_name: proxy
     restart: always   # the single entrypoint — must always come back
@@ -164,10 +169,71 @@ services:
     networks:
       - db-net
 
+# cadvisor must read /sys (cgroup stats), the Docker daemon's own storage (/var/lib/docker), 
+# and kernel messages (/dev/kmsg) to do what it does, therefore it needs all these mounts in (volumes)
+  cadvisor:
+    image: ghcr.io/google/cadvisor:v0.60.5   # check github.com/google/cadvisor/releases for newer tags
+    container_name: cadvisor
+    privileged: true
+    devices:
+      - /dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro    # the one that solve labeling problem
+      - /dev/disk/:/dev/disk:ro
+
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    ports:
+      - "8080:8080"   # TEMPORARY — internal-only once Prometheus scrapes it next lesson
+    networks:
+      - monitoring-net
+
+
+  prometheus:
+    image: prom/prometheus:v3.13.1   # check github.com/prometheus/prometheus/releases for newer tags
+    container_name: prometheus
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus   # same reasoning as db-data — survives restarts
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    depends_on:
+      cadvisor:
+        condition: service_healthy
+    ports:
+      - "9090:9090"   # TEMPORARY — Grafana talks to it internally next lesson
+    networks:
+      - monitoring-net
+
 volumes:
   # Declared once at top level; referenced above by name. Docker creates
   # and manages the actual storage location on the host.
   db-data:
+  prometheus-data:
 
 networks:
   # Each network below corresponds 1:1 to an arrow in the architecture
