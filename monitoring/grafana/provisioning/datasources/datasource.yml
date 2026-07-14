@@ -1,0 +1,9 @@
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy          # Grafana's backend queries Prometheus server-side, not the browser directly
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true

@@ -11,15 +11,15 @@ services:
   # deliberately so a traffic spike here can't starve the app containers
   # sharing the host.
   proxy:
-    logging:        # temp - for testing on windows that not having (journal) on core OS
-      driver: json-file
-      options:
-        max-size: "5m"
-        max-file: "2"
-    #logging:          # nginx by default redirect logs to (stdout, stderr), so (docker logs) can reach them
-    #  driver: journald
-    #  options:
-    #    tag: "proxy"
+    # logging:        # temp - for testing on windows that not having (journal) on core OS
+    #   driver: json-file
+    #   options:
+    #     max-size: "5m"
+    #     max-file: "2"
+    logging:          # nginx by default redirect logs to (stdout, stderr), so (docker logs) can reach them
+     driver: journald
+     options:
+       tag: "proxy"
     image: nginx:alpine
     container_name: proxy
     restart: always   # the single entrypoint — must always come back
@@ -229,11 +229,42 @@ services:
     networks:
       - monitoring-net
 
+
+  grafana:
+    image: grafana/grafana:11.1.0   # check github.com/grafana/grafana/releases for newer tags
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin   # placeholder — change on first login
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    networks:
+      - monitoring-net
+
 volumes:
   # Declared once at top level; referenced above by name. Docker creates
   # and manages the actual storage location on the host.
   db-data:
   prometheus-data:
+  grafana-data:
 
 networks:
   # Each network below corresponds 1:1 to an arrow in the architecture
