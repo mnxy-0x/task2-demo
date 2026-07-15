@@ -231,7 +231,7 @@ services:
 
 
   grafana:
-    image: grafana/grafana:11.1.0   # check github.com/grafana/grafana/releases for newer tags
+    image: grafana/grafana:13.0.3   # check github.com/grafana/grafana/releases for newer tags
     container_name: grafana
     environment:
       GF_SECURITY_ADMIN_USER: admin
@@ -244,7 +244,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 90s
     restart: unless-stopped
     deploy:
       resources:
