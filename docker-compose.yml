@@ -1,33 +1,15 @@
 services:
 
-  # REAL now — single public entrypoint. Port 80 is the ONLY port
-  # published to the host anywhere in this whole stack now.
-  #
-  # restart: always — this is the ONE container users hit directly. If
-  # anything stops it (crash, OOM, even an accidental manual stop after
-  # a host reboot), it must come back. Contrast with unless-stopped below.
-  #
-  # Resources: proxying is I/O-bound, not CPU/RAM-heavy — kept low
-  # deliberately so a traffic spike here can't starve the app containers
-  # sharing the host.
   proxy:
-    # logging:        # temp - for testing on windows that not having (journal) on core OS
-    #   driver: json-file
-    #   options:
-    #     max-size: "5m"
-    #     max-file: "2"
-    logging:          # nginx by default redirect logs to (stdout, stderr), so (docker logs) can reach them
+    logging:
      driver: journald
      options:
        tag: "proxy"
     image: nginx:alpine
     container_name: proxy
-    restart: always   # the single entrypoint — must always come back
+    restart: always
     healthcheck:
-      # Off-the-shelf image — we don't own this Dockerfile, so the
-      # healthcheck is defined here instead. Hits OUR /healthz location
-      # (added in nginx.conf above), not "/", so a frontend outage
-      # doesn't falsely mark the proxy itself unhealthy.
+
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1/healthz"]
       interval: 10s
       timeout: 3s
@@ -36,14 +18,9 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "0.5"     # I/O-bound, not compute-heavy
+          cpus: "0.5"     
           memory: 64M
     depends_on:
-      # "service_healthy" (not just "service_started") — the proxy waits
-      # until frontend/backend have PASSED their own healthchecks before
-      # Compose considers this dependency satisfied. This only affects
-      # startup ordering, not ongoing runtime behavior — more on that
-      # distinction in the crash tests below.
       frontend:
         condition: service_healthy
       backend:
@@ -56,16 +33,6 @@ services:
       - frontend-net
       - backend-net
 
-  # Still only on frontend-net. No ports published here anymore — the
-  # proxy is the only way in from outside Docker's network namespace.
-  #
-  # restart: unless-stopped — nearly stateless (just serves static
-  # files), so it's cheap and safe to restart indefinitely on failure.
-  # Unlike "always", it won't fight you if you deliberately stop it
-  # during maintenance.
-  #
-  # Healthcheck is defined in frontend/Dockerfile (Lesson 5 edit) — we
-  # own that image, so it travels with it.
   frontend:
     logging:
       driver: json-file
@@ -74,7 +41,7 @@ services:
         max-file: "2"
     build: ./frontend
     container_name: frontend
-    restart: unless-stopped     # cheap, stateless — safe to restart indefinitely
+    restart: unless-stopped
     deploy:
       resources:
         limits:
@@ -83,14 +50,7 @@ services:
     networks:
       - frontend-net
 
-  # Still on backend-net + db-net. No ports published here anymore —
-  # only the proxy (via backend-net) can reach this service now.
-  #
-  # restart: on-failure:5 — stateless and replaceable, BUT capped. If a
-  # real bug makes it crash-loop forever, "always"/"unless-stopped"
-  # would spin forever burning CPU and flooding logs; capping at 5
-  # surfaces the problem (container stays "Exited") instead of hiding
-  # it behind an infinite restart loop.
+
   backend:
     logging:
       driver: local
@@ -99,7 +59,7 @@ services:
         max-file: "3"
     build: ./backend
     container_name: backend
-    restart: on-failure:5     # restart_manager restarts with non-zero exit_code
+    restart: on-failure:5
     deploy:
       resources:
         limits:
@@ -109,7 +69,7 @@ services:
       database:
         condition: service_healthy
     environment:
-      DB_HOST: database   # resolves via Docker DNS — same trick as db-net in Layer 0
+      DB_HOST: database
       DB_PORT: "5432"
       DB_USER: appuser
       DB_PASSWORD: apppass
@@ -118,18 +78,6 @@ services:
       - backend-net
       - db-net
 
-  # REAL image already — Postgres will be our actual DB from Layer 1 onward.
-  # Sits ONLY on db-net. Nothing except backend can reach it — not even
-  # the proxy or frontend.
-  #
-  # restart: unless-stopped — the most critical, stateful service. It
-  # should survive crashes and host reboots, but "unless-stopped" (not
-  # "always") means if YOU deliberately stop it for maintenance, Docker
-  # won't fight you and restart it underneath you mid-backup.
-  #
-  # Resources: DB does real query work under load, so it gets the
-  # largest share on this host — starving it risks slow queries or,
-  # worse, an OOM kill mid-write.
   database:
     logging:
       driver: local
@@ -138,41 +86,30 @@ services:
         max-file: "5"
     image: postgres:16-alpine
     container_name: database
-    restart: unless-stopped     # critical + stateful, but won't fight manual maintenance stops
+    restart: unless-stopped
     healthcheck:
-      # pg_isready ships with the postgres image — checks Postgres is
-      # actually accepting connections, not just that the process exists.
       test: ["CMD-SHELL", "pg_isready -U appuser -d appdb"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 10s   # Postgres + first-boot seeding needs more runway than the app containers
+      start_period: 10s
     deploy:
       resources:
         limits:
-          cpus: "1.0"     # real query work happens here — largest share on the host
+          cpus: "1.0"
           memory: 512M
     environment:
       POSTGRES_USER: appuser
-      POSTGRES_PASSWORD: apppass   # placeholder — will move to a secret/.env in a later lesson
+      POSTGRES_PASSWORD: apppass
       POSTGRES_DB: appdb
     volumes:
-      # Named volume — Docker manages this storage outside the container's
-      # writable layer, so it survives `docker compose down`, container
-      # recreation, and image upgrades. This satisfies "store DB on volume."
       - db-data:/var/lib/postgresql/data
-      # Bind mount, read-only — Postgres auto-executes every .sql/.sh file
-      # in this directory, in filename order, but ONLY on first boot with
-      # an empty data directory. That's why 01-init.sql is prefixed — if
-      # we add more seed files later, numbering controls run order.
       - ./db/init:/docker-entrypoint-initdb.d:ro
     networks:
       - db-net
 
-# cadvisor must read /sys (cgroup stats), the Docker daemon's own storage (/var/lib/docker), 
-# and kernel messages (/dev/kmsg) to do what it does, therefore it needs all these mounts in (volumes)
   cadvisor:
-    image: ghcr.io/google/cadvisor:v0.60.5   # check github.com/google/cadvisor/releases for newer tags
+    image: ghcr.io/google/cadvisor:v0.60.5
     container_name: cadvisor
     privileged: true
     devices:
@@ -182,7 +119,7 @@ services:
       - /var/run:/var/run:ro
       - /sys:/sys:ro
       - /var/lib/docker/:/var/lib/docker:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro    # the one that solve labeling problem
+      - /var/run/docker.sock:/var/run/docker.sock:ro
       - /dev/disk/:/dev/disk:ro
 
     healthcheck:
@@ -198,17 +135,16 @@ services:
           cpus: "0.5"
           memory: 256M
     ports:
-      - "8080:8080"   # TEMPORARY — internal-only once Prometheus scrapes it next lesson
+      - "8080:8080"
     networks:
       - monitoring-net
 
-
   prometheus:
-    image: prom/prometheus:v3.13.1   # check github.com/prometheus/prometheus/releases for newer tags
+    image: prom/prometheus:v3.13.1   
     container_name: prometheus
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - prometheus-data:/prometheus   # same reasoning as db-data — survives restarts
+      - prometheus-data:/prometheus   
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9090/-/healthy"]
       interval: 15s
@@ -225,17 +161,16 @@ services:
       cadvisor:
         condition: service_healthy
     ports:
-      - "9090:9090"   # TEMPORARY — Grafana talks to it internally next lesson
+      - "9090:9090"   
     networks:
       - monitoring-net
 
-
   grafana:
-    image: grafana/grafana:13.0.3   # check github.com/grafana/grafana/releases for newer tags
+    image: grafana/grafana:13.0.3   
     container_name: grafana
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin   # placeholder — change on first login
+      GF_SECURITY_ADMIN_PASSWORD: admin   
       GF_INSTALL_PLUGINS: ""
       GF_LOG_LEVEL: warn
     volumes:
@@ -262,25 +197,19 @@ services:
     networks:
       - monitoring-net
 
-volumes:
-  # Declared once at top level; referenced above by name. Docker creates
-  # and manages the actual storage location on the host.
+volumes: 
   db-data:
   prometheus-data:
   grafana-data:
   grafana-plugins:
 
 networks:
-  # Each network below corresponds 1:1 to an arrow in the architecture
-  # diagram. No shared network = no route between containers, enforced
-  # by Docker's own network namespacing (not just "convention").
   frontend-net:
     driver: bridge
   backend-net:
     driver: bridge
   db-net:
     driver: bridge
-  # monitoring-net is declared now so the shape of the final file is visible,
-  # but nothing joins it until Layer 6.
+
   monitoring-net:
     driver: bridge

@@ -2,12 +2,6 @@ global:
   scrape_interval: 15s
 
 scrape_configs:
-  # A "job" is just a named group of targets. Here it's one target
-  # (cAdvisor), but a real production Prometheus config often has many
-  # jobs — one per service type.
   - job_name: 'cadvisor'
     static_configs:
-      # "cadvisor:8080" — resolved via Docker DNS because both containers
-      # share monitoring-net, same mechanism as every other service name
-      # we've used since Lesson 0.
       - targets: ['cadvisor:8080']
